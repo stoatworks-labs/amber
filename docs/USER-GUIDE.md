@@ -24,7 +24,8 @@ There are two ways out, and they're good at different things:
 > rather than asserting a table against itself.
 >
 > **The plugin is confirmed working in Resolume Arena on Apple Silicon.** Its Intel slice has
-> never been run in an Intel Resolume, and the Windows build has never been loaded into a host.
+> never been run in an Intel Resolume. The Windows build loads in Arena on a virtual machine with
+> software rendering, but Arena stops drawing once a movie opens there; the cause isn't known yet.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
 
@@ -153,8 +154,10 @@ clip.
 - **Ruffle runs inside Resolume's own process.** Every call into it is guarded, which turns most
   bad content into a black layer rather than a crash, but a guard isn't a process boundary, and
   content that hard-crashes Ruffle takes Resolume down with it.
-- **Only the Apple Silicon slice has been run in a host.** The bundle is universal and a Windows
-  build exists; neither the Intel slice nor the Windows DLL has been loaded into a Resolume.
+- **Only the Apple Silicon slice has played a movie in a host.** The Intel slice hasn't been
+  loaded into a Resolume. The Windows DLL loads in Arena on a Windows virtual machine with
+  software rendering and lists every control, but Arena stops drawing once a movie opens. v0.1.3
+  does the same; the cause isn't known yet, and it hasn't been tried with a real graphics card.
 
 Live playback is `.swf` only. `.flv` goes through the converter.
 

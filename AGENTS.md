@@ -14,8 +14,13 @@ Two phases, both now exist:
    ffmpeg and Ruffle exporter as subprocesses.
 2. **The FFGL plugin** — an `FF_SOURCE` that embeds Ruffle and plays SWFs live
    on a Resolume layer. **Confirmed working in Resolume Arena on Apple Silicon**
-   (2026-08-17). The Intel slice and the Windows build have not been run in a
-   host.
+   (2026-08-17). The Intel slice has not been run in a host. The Windows DLL
+   (0.1.3 and 0.1.4) loads, registers and lists its controls in Arena 7.29 on
+   winlab (Mesa llvmpipe, no GPU), then Arena's render stalls once the Movie
+   fixture opens: /product answers, thumbnails time out, CPU falls to ~7% of a
+   core and the working set trims 2.4 GB -> 51 MB, i.e. blocked, not busy.
+   Undiagnosed (2026-11-28); the wgpu adapter request and Ruffle's
+   capture_frame readback are the first suspects.
 
 ## The architectural decision everything else follows from
 

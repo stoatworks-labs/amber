@@ -6,8 +6,9 @@
 > real-world FLV in all three of its common codecs, and checked the output is
 > frame-accurate by decoding it again and comparing pixels. **The plugin has been
 > confirmed working in Resolume Arena on Apple Silicon.** Its Intel slice has
-> never been run in an Intel Resolume, and the Windows build is new and hasn't
-> been tried in a host.
+> never been run in an Intel Resolume. The Windows build loads and registers in
+> Arena on a virtual machine with software rendering, but Arena stops drawing
+> once a movie opens there; the cause isn't known yet.
 
 Legacy Flash content, made playable in Resolume.
 
@@ -185,9 +186,14 @@ knowing before you rely on it:
   down with it. There isn't an out-of-process helper here yet, like the one
   [cartridge](https://github.com/stoatworks-labs/cartridge) grew for this very
   reason.
-- **Only the Apple Silicon slice has been run in a host.** The bundle is
-  universal and the Windows build exists, but neither the Intel slice nor the
-  Windows DLL has been loaded into a Resolume yet.
+- **Only the Apple Silicon slice has played a movie in a host.** The bundle is
+  universal, but the Intel slice hasn't been loaded into a Resolume yet. The
+  Windows DLL loads in Resolume Arena 7.29 on a Windows virtual machine with
+  software rendering (no graphics card), registers, and lists every control
+  as declared. Once a movie opens, Arena stops drawing: its REST API still
+  answers but thumbnails time out and the process goes idle. v0.1.3 does the
+  same, the cause isn't known yet, and it hasn't been tried on a Windows PC
+  with a real graphics card.
 
 Live playback is `.swf` only; `.flv` goes through the converter.
 

@@ -24,8 +24,10 @@ Adobe marks and were avoided deliberately, same rule as [coinop](https://github.
 2. **FFGL plugin — CONFIRMED WORKING IN RESOLUME ARENA** (Allan verified
    2026-08-17, Apple Silicon). Params: Movie / Run / Restart / Speed / Scaling /
    Smoothing / Transparent. **macOS universal + Windows x64 both built.** Still
-   `.swf` only, no seek/scrub, no out-of-process helper; the **Intel slice and
-   the Windows DLL have never been loaded into a host**.
+   `.swf` only, no seek/scrub, no out-of-process helper; the **Intel slice has
+   never been loaded into a host**, and the Windows DLL loads in Arena on a
+   software-rendered VM but Arena stops drawing once a movie opens
+   (2026-11-28, undiagnosed).
 
 Scope was confirmed with Allan up front (both FLV *and* SWF, converter first
 then plugin, user-supplied ffmpeg) — see
