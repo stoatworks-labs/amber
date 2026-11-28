@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Amber
-    VERSION 0.1.3
+    VERSION 0.1.4
     LANGUAGES C CXX
 )
 
-set(AMBER_VERSION "0.1.3")
+set(AMBER_VERSION "0.1.4")
 
 # ---------------------------------------------------------------------------
 # Architecture.

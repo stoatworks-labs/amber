@@ -161,6 +161,17 @@ pub unsafe extern "C" fn amber_render(
     }
 }
 
+/// Whether `amber_render` would produce a different picture from the last one.
+/// False on a null handle. The plugin uses it to skip the render and the GPU
+/// readback when nothing has moved.
+///
+/// # Safety
+/// `handle` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amber_needs_render(handle: *mut AmberHandle) -> bool {
+    handle_ref!(handle, false).player.needs_render()
+}
+
 /// # Safety
 /// `handle` must be live. The returned pointer is owned by the handle and is
 /// valid only until the next failing call.

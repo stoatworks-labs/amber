@@ -159,6 +159,21 @@ overlay: Ruffle implements Flash's own `wmode=transparent`, so everything the
 movie doesn't draw comes through clear and the layers underneath show. Turn it
 off to get the movie's declared stage colour behind it instead.
 
+**Partly transparent pixels come through at the strength the movie drew them.**
+Resolume reads a source's pixels as straight colour, and up to v0.1.3 Amber
+handed it premultiplied ones, so the alpha was applied twice: a white shape at
+50% over black read 64 of 255 in Arena 7.29 instead of 128. v0.1.4 hands over
+straight colour and reads 127. Filtering happens on premultiplied texels, so a
+scaled edge over transparency keeps its colour instead of picking up a dark
+fringe.
+
+**Amber only renders when the stage has changed.** Each render is Ruffle drawing
+the stage and the whole frame coming back across the bus to go up again as a
+texture. Resolume draws one instant several times (preview, output, thumbnail)
+and a 25 fps movie has no new frame on more than half of a 60 Hz output's
+frames, so from v0.1.4 those reuse the last picture: badger.swf rendered 50
+times in 120 host frames where it used to render 120.
+
 **Confirmed working in Resolume Arena on Apple Silicon.** Three limits are worth
 knowing before you rely on it:
 
@@ -185,7 +200,7 @@ Ruffle, and the converter says so instead of quietly handing back an opaque clip
 ## Verification
 
 ```bash
-tools/verify.sh                                  # converter + fixtures: 39 tests
+tools/verify.sh                                  # converter + fixtures, then the alpha checks
 ./build/ambergl ~/clips/badger.swf               # plugin, in a real GL context
 oxbow probe build/Amber.bundle                   # plugin, in a real FFGL host
 ```
@@ -194,6 +209,14 @@ The codec-constraint tests re-derive the DXV and Hap dimension rules from the
 real encoder rather than asserting a table against itself. `ambergl` covers the
 render path and the double-render guard; `oxbow probe` covers registration,
 which a directly-linked harness cannot see.
+
+`ambergl --alpha` (run by `verify.sh` once `build/ambergl` exists) measures the
+output against `tests/fixtures/half-alpha.swf` and `shape.swf`: white at 50% and
+red at 25% come out straight, a scaled soft edge keeps its colour, a host's
+blend state neither changes the picture nor is left changed, renders follow the
+movie's frame rate rather than the host's, and an opaque frame is exactly what
+v0.1.3 drew. `--alpha-negative` runs the same checks against v0.1.3's drawing
+and fails five of them.
 
 ## Credits
 

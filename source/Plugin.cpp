@@ -48,16 +48,31 @@ void main()
 	outside 0..1, and those samples are discarded rather than clamped -- a
 	CLAMP_TO_EDGE smear along the letterbox is a classic and ugly artifact.
 
-	The output is premultiplied because Resolume composites premultiplied, and
-	the frame arriving from Ruffle is straight alpha.
+	The output is STRAIGHT colour, because Resolume reads a source's pixels as
+	straight. Ruffle's frame is straight too (measured: white at 50% arrives as
+	255, 128). Up to 0.1.3 this premultiplied on the way out, so Arena applied
+	the alpha twice -- white at 50% over black read 64 of 255, not 128.
+
+	Filtering happens on PREMULTIPLIED texels, by hand, and the result is turned
+	back into straight colour at the end. Hardware filtering of a straight
+	texture blends a visible pixel with its transparent neighbour's colour,
+	which Ruffle leaves black, so every soft or scaled edge over transparency
+	gets a dark fringe. Four texelFetches cost nothing next to the readback.
 */
 const char* kFragmentShader = R"(#version 410 core
 uniform sampler2D movie;
 uniform vec2 uvScale;
 uniform vec2 uvOffset;
+uniform int smoothing;     // 1: bilinear, 0: nearest
+uniform int legacyOutput;  // test only: the 0.1.3 path, to prove the checks can fail
 
 in vec2 uv;
 out vec4 fragColor;
+
+vec4 premultiply( vec4 c )
+{
+	return vec4( c.rgb * c.a, c.a );
+}
 
 void main()
 {
@@ -81,8 +96,36 @@ void main()
 		return;
 	}
 
-	vec4 texel = texture( movie, sampleUV );
-	fragColor = vec4( texel.rgb * texel.a, texel.a );
+	if( legacyOutput == 1 )
+	{
+		vec4 texel = texture( movie, sampleUV );
+		fragColor = vec4( texel.rgb * texel.a, texel.a );
+		return;
+	}
+
+	ivec2 size = textureSize( movie, 0 );
+	ivec2 last = size - ivec2( 1 );
+	vec2 texelPos = sampleUV * vec2( size );
+
+	if( smoothing == 0 )
+	{
+		fragColor = texelFetch( movie, clamp( ivec2( floor( texelPos ) ), ivec2( 0 ), last ), 0 );
+		return;
+	}
+
+	// Bilinear, as GL_LINEAR with CLAMP_TO_EDGE would do it, but on
+	// premultiplied texels.
+	vec2 p = texelPos - 0.5;
+	vec2 f = fract( p );
+	ivec2 lo = clamp( ivec2( floor( p ) ), ivec2( 0 ), last );
+	ivec2 hi = clamp( ivec2( floor( p ) ) + ivec2( 1 ), ivec2( 0 ), last );
+	vec4 c00 = premultiply( texelFetch( movie, ivec2( lo.x, lo.y ), 0 ) );
+	vec4 c10 = premultiply( texelFetch( movie, ivec2( hi.x, lo.y ), 0 ) );
+	vec4 c01 = premultiply( texelFetch( movie, ivec2( lo.x, hi.y ), 0 ) );
+	vec4 c11 = premultiply( texelFetch( movie, ivec2( hi.x, hi.y ), 0 ) );
+	vec4 c = mix( mix( c00, c10, f.x ), mix( c01, c11, f.x ), f.y );
+
+	fragColor = c.a > 0.0 ? vec4( c.rgb / c.a, c.a ) : vec4( 0.0 );
 }
 )";
 
@@ -336,6 +379,16 @@ double AmberPlugin::HostSecondsForTest() const
 	return mHostSeconds;
 }
 
+void AmberPlugin::SetLegacyOutputForTest( bool legacy )
+{
+	mLegacyOutput = legacy;
+}
+
+unsigned int AmberPlugin::RenderCountForTest() const
+{
+	return mRenderCount;
+}
+
 float AmberPlugin::SpeedMultiplier() const
 {
 	// 0.5 is 1.0x. Below that it eases to a stop; above, up to 4x. Squaring the
@@ -361,11 +414,6 @@ void AmberPlugin::UploadFrame()
 		              0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
 		mTextureAllocated = true;
 	}
-
-	// Filtering is set every frame because Smoothing is a live parameter.
-	const GLint filter = mSmoothing ? GL_LINEAR : GL_NEAREST;
-	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter );
-	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter );
 
 	// RGBA8 is four bytes per texel so the default 4-byte unpack alignment is
 	// already correct, and the rows are tightly packed by construction.
@@ -404,11 +452,30 @@ void AmberPlugin::DrawQuad( int viewportWidth, int viewportHeight )
 	mShader.Set( "movie", 0 );
 	mShader.Set( "uvScale", scaleX, scaleY );
 	mShader.Set( "uvOffset", offsetX, offsetY );
+	mShader.Set( "smoothing", mSmoothing ? 1 : 0 );
+	mShader.Set( "legacyOutput", mLegacyOutput ? 1 : 0 );
 
 	glActiveTexture( GL_TEXTURE0 );
 	glBindTexture( GL_TEXTURE_2D, mTexture );
 
+	// The shader filters by hand with texelFetch, which ignores these. Only
+	// the 0.1.3 path the alpha check runs against still reads them.
+	const GLint filter = mSmoothing ? GL_LINEAR : GL_NEAREST;
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter );
+
+	// The shader writes every pixel, letterbox included, as the final straight
+	// colour, so blending must be off: a host that left SRC_ALPHA blending on
+	// would multiply the alpha in a second time. Whatever the host had is put
+	// back afterwards.
+	const GLboolean blendWasOn = glIsEnabled( GL_BLEND );
+	if( blendWasOn )
+		glDisable( GL_BLEND );
+
 	mQuad.Draw();
+
+	if( blendWasOn )
+		glEnable( GL_BLEND );
 
 	// Put the state back by hand. ffglex::Scoped* helpers clear to 0 on scope
 	// exit rather than restoring, which is worse than doing nothing.
@@ -452,15 +519,31 @@ FFResult AmberPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		amber_advance( mPlayer, elapsed * SpeedMultiplier() );
 
 	// --- render -------------------------------------------------------------
-	if( !amber_render( mPlayer, mPixels.data(), mPixels.size() ) )
+	// Only when the picture can have changed. A render is Ruffle drawing the
+	// stage and the whole frame coming back across the bus, then going up
+	// again as a texture -- the most expensive thing this plugin does -- and
+	// the host's repeats of one instant, and host frames between two movie
+	// frames, would redo it to get the same pixels. The texture still holds
+	// them.
+	if( !mTextureAllocated || amber_needs_render( mPlayer ) )
 	{
-		// The player failed or panicked. Keep the last good picture rather than
-		// flashing black mid-show.
-		const char* message = amber_last_error( mPlayer );
-		mLastError          = message != nullptr ? message : "render failed";
+		if( amber_render( mPlayer, mPixels.data(), mPixels.size() ) )
+		{
+			++mRenderCount;
+			UploadFrame();
+		}
+		else
+		{
+			// The player failed or panicked. Keep the last good picture rather
+			// than flashing black mid-show; amber_needs_render stays true, so
+			// it is retried next frame.
+			const char* message = amber_last_error( mPlayer );
+			mLastError          = message != nullptr ? message : "render failed";
+			if( !mTextureAllocated )
+				UploadFrame();  // a defined, clear texture rather than garbage
+		}
 	}
 
-	UploadFrame();
 	DrawQuad( pGL != nullptr ? currentViewport.width : 0,
 	          pGL != nullptr ? currentViewport.height : 0 );
 

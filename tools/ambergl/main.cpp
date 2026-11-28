@@ -23,8 +23,18 @@
 	    host instant twice must produce the same picture
 	  - both aspect branches of the scaling code, since a sign error in the
 	    letterbox arithmetic is invisible at one aspect ratio
+	  - a repeat of one host instant renders nothing
+
+	`--alpha` runs a separate set against two fixtures from make_fixtures.py:
+	the output is straight colour (Resolume reads a source's pixels as
+	straight), a scaled soft edge over transparency keeps its colour, a host's
+	blend state neither changes the picture nor is left changed, renders follow
+	the movie's frame rate rather than the host's, and an opaque frame is what
+	0.1.3 drew. `--alpha-negative` runs the same checks against 0.1.3's drawing
+	and must fail.
 
 	Usage: ambergl <file.swf> [--size WxH] [--frames N] [--out PREFIX]
+	       ambergl --alpha | --alpha-negative <half-alpha.swf> <shape.swf>
 */
 
 #include "Plugin.h"
@@ -32,8 +42,11 @@
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -228,14 +241,210 @@ RunResult Run( amber::AmberPlugin& plugin, Target& target, int frames, double st
 	return result;
 }
 
+struct Px
+{
+	int r, g, b, a;
+};
+
+/// A pixel by its position from the TOP left, as an image viewer counts.
+Px At( const std::vector< unsigned char >& pixels, const Target& target, int x, int yFromTop )
+{
+	const size_t i = ( static_cast< size_t >( target.height - 1 - yFromTop ) * target.width + x ) * 4;
+	return { pixels[ i ], pixels[ i + 1 ], pixels[ i + 2 ], pixels[ i + 3 ] };
+}
+
+bool Near( Px p, int r, int g, int b, int a, int tolerance = 1 )
+{
+	return std::abs( p.r - r ) <= tolerance && std::abs( p.g - g ) <= tolerance &&
+	       std::abs( p.b - b ) <= tolerance && std::abs( p.a - a ) <= tolerance;
+}
+
+/// One host frame at `seconds`, into a target cleared to transparent black.
+std::vector< unsigned char > Frame( amber::AmberPlugin& plugin, Target& target, double seconds )
+{
+	glBindFramebuffer( GL_FRAMEBUFFER, target.fbo );
+	glViewport( 0, 0, target.width, target.height );
+	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	glClear( GL_COLOR_BUFFER_BIT );
+	plugin.SetClockScaleForTest( 1.0 );
+	plugin.SetTime( seconds );
+	ProcessOpenGLStruct gl = {};
+	gl.HostFBO             = target.fbo;
+	plugin.ProcessOpenGL( &gl );
+	return ReadBack( target );
+}
+
+std::unique_ptr< amber::AmberPlugin > OpenAt( const std::string& movie, const Target& target,
+                                              bool legacy, bool transparent )
+{
+	auto plugin                 = std::make_unique< amber::AmberPlugin >();
+	FFGLViewportStruct viewport = { 0, 0, static_cast< FFUInt32 >( target.width ),
+		                            static_cast< FFUInt32 >( target.height ) };
+	if( plugin->InitGL( &viewport ) != FF_SUCCESS )
+		return nullptr;
+	plugin->SetTextParameter( ParamIndex( *plugin, "Movie" ), movie.c_str() );
+	plugin->SetFloatParameter( ParamIndex( *plugin, "Transparent" ), transparent ? 1.0f : 0.0f );
+	plugin->SetLegacyOutputForTest( legacy );
+	return plugin;
+}
+
+/// Play the first fifth of a second: Ruffle's stage is empty until the first
+/// movie frame has run.
+std::vector< unsigned char > Settle( amber::AmberPlugin& plugin, Target& target )
+{
+	std::vector< unsigned char > last;
+	for( int frame = 0; frame <= 12; ++frame )
+		last = Frame( plugin, target, frame / 60.0 );
+	return last;
+}
+
+int MaxDifference( const std::vector< unsigned char >& a, const std::vector< unsigned char >& b )
+{
+	int worst = a.size() == b.size() ? 0 : 255;
+	for( size_t i = 0; i < a.size() && i < b.size(); ++i )
+		worst = std::max( worst, std::abs( int( a[ i ] ) - int( b[ i ] ) ) );
+	return worst;
+}
+
+/// The `--alpha` set. `half` is white at 50% over the left half of a 400x300
+/// stage and red at 25% over the right; `shape` is opaque green over the
+/// top-left quarter of a 400x300 stage, nothing elsewhere.
+int AlphaChecks( const std::string& half, const std::string& shape, bool legacy )
+{
+	std::printf( "\nalpha%s\n", legacy ? " -- against 0.1.3's drawing, which must fail" : "" );
+
+	Target exact;
+	exact.Create( 400, 300 );
+	{
+		auto plugin = OpenAt( half, exact, legacy, true );
+		Check( plugin != nullptr, "InitGL succeeds at 400x300" );
+		if( plugin == nullptr )
+			return 1;
+
+		std::vector< unsigned char > frame = Settle( *plugin, exact );
+		const Px left  = At( frame, exact, 100, 150 );
+		const Px right = At( frame, exact, 300, 150 );
+		std::printf( "  white at 50%%: %d %d %d %d    red at 25%%: %d %d %d %d\n",
+		             left.r, left.g, left.b, left.a, right.r, right.g, right.b, right.a );
+		Check( Near( left, 255, 255, 255, 128 ), "white at 50% comes out straight: 255 at alpha 128" );
+		Check( Near( right, 255, 0, 0, 64 ), "red at 25% comes out straight: 255 at alpha 64" );
+
+		// A host that left SRC_ALPHA blending on must not get the alpha
+		// multiplied in a second time, and must get its state back.
+		glEnable( GL_BLEND );
+		glBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+		frame                 = Frame( *plugin, exact, 13 / 60.0 );
+		const GLboolean on    = glIsEnabled( GL_BLEND );
+		GLint source = 0, destination = 0;
+		glGetIntegerv( GL_BLEND_SRC_RGB, &source );
+		glGetIntegerv( GL_BLEND_DST_RGB, &destination );
+		glDisable( GL_BLEND );
+		glBlendFunc( GL_ONE, GL_ZERO );
+		Check( Near( At( frame, exact, 100, 150 ), 255, 255, 255, 128 ),
+		       "a host's SRC_ALPHA blending doesn't multiply it in again" );
+		Check( on == GL_TRUE && source == GL_SRC_ALPHA && destination == GL_ONE_MINUS_SRC_ALPHA,
+		       "the host's blend state is put back" );
+
+		// Rendering is the expensive part: Ruffle draws, the frame comes back
+		// across the bus and goes up again as a texture.
+		Frame( *plugin, exact, 14 / 60.0 );
+		const unsigned int before = plugin->RenderCountForTest();
+		Frame( *plugin, exact, 14 / 60.0 );
+		Frame( *plugin, exact, 14 / 60.0 );
+		Check( plugin->RenderCountForTest() == before, "the host's repeats of one instant render nothing" );
+
+		const unsigned int start = plugin->RenderCountForTest();
+		for( int frame = 15; frame < 75; ++frame )
+			Frame( *plugin, exact, frame / 60.0 );
+		const unsigned int renders = plugin->RenderCountForTest() - start;
+		std::printf( "  %u renders in 60 host frames of a 12 fps movie\n", renders );
+		Check( renders >= 10 && renders <= 14, "renders follow the movie's frame rate, not the host's" );
+		plugin->DeInitGL();
+	}
+
+	Target scaled;
+	scaled.Create( 1280, 720 );
+	{
+		// The 4:3 stage fitted into 16:9 spans x 160..1120.
+		auto plugin = OpenAt( half, scaled, legacy, true );
+		const std::vector< unsigned char > frame = Settle( *plugin, scaled );
+		Check( Near( At( frame, scaled, 400, 360 ), 255, 255, 255, 128 ) &&
+		           Near( At( frame, scaled, 880, 360 ), 255, 0, 0, 64 ),
+		       "scaled to 1280x720 it is still straight" );
+		plugin->DeInitGL();
+	}
+	{
+		auto plugin = OpenAt( shape, scaled, legacy, true );
+		const std::vector< unsigned char > frame = Settle( *plugin, scaled );
+		int soft = 0, fringed = 0;
+		for( size_t i = 0; i < frame.size(); i += 4 )
+		{
+			if( frame[ i + 3 ] == 0 || frame[ i + 3 ] == 255 )
+				continue;
+			++soft;
+			if( frame[ i ] > 2 || frame[ i + 1 ] < 253 || frame[ i + 2 ] > 2 )
+				++fringed;
+		}
+		std::printf( "  scaled edge of the green quarter: %d soft pixels, %d darkened\n", soft, fringed );
+		Check( soft > 0, "the scaled edge has soft pixels to test" );
+		Check( fringed == 0, "every soft pixel is still full green: no dark fringe" );
+		plugin->DeInitGL();
+	}
+
+	// With nothing transparent, the premultiply was a no-op, so 0.1.3's
+	// picture is the right answer.
+	for( Target* target : { &exact, &scaled } )
+	{
+		auto now  = OpenAt( half, *target, false, false );
+		auto then = OpenAt( half, *target, true, false );
+		const int worst = MaxDifference( Settle( *now, *target ), Settle( *then, *target ) );
+		now->DeInitGL();
+		then->DeInitGL();
+		std::printf( "  opaque stage at %dx%d: at most %d level(s) from 0.1.3\n", target->width, target->height, worst );
+		Check( target == &exact ? worst == 0 : worst <= 2,
+		       target == &exact ? "an opaque frame is 0.1.3's exactly at 1:1"
+		                        : "and within 2 levels scaled" );
+	}
+
+	exact.Destroy();
+	scaled.Destroy();
+	return 0;
+}
+
 }  // namespace
 
 int main( int argc, char** argv )
 {
 	if( argc < 2 )
 	{
-		std::fprintf( stderr, "usage: ambergl <file.swf> [--size WxH] [--frames N] [--out PREFIX]\n" );
+		std::fprintf( stderr, "usage: ambergl <file.swf> [--size WxH] [--frames N] [--out PREFIX]\n"
+		                      "       ambergl --alpha | --alpha-negative <half-alpha.swf> <shape.swf>\n" );
 		return 2;
+	}
+
+	const bool alpha         = std::strcmp( argv[ 1 ], "--alpha" ) == 0;
+	const bool alphaNegative = std::strcmp( argv[ 1 ], "--alpha-negative" ) == 0;
+	if( alpha || alphaNegative )
+	{
+		if( argc < 4 )
+		{
+			std::fprintf( stderr, "usage: ambergl %s <half-alpha.swf> <shape.swf>\n", argv[ 1 ] );
+			return 2;
+		}
+		CGLContextObj context = MakeContext();
+		if( context == nullptr )
+		{
+			std::fprintf( stderr, "ambergl: could not create a GL context\n" );
+			return 1;
+		}
+		std::printf( "gl: %s\n", glGetString( GL_VERSION ) );
+		AlphaChecks( argv[ 2 ], argv[ 3 ], alphaNegative );
+		const GLenum error = glGetError();
+		Check( error == GL_NO_ERROR, "no GL error was left behind" );
+		CGLSetCurrentContext( nullptr );
+		CGLDestroyContext( context );
+		std::printf( "\nambergl: %s (%d check(s) failed)\n", failures == 0 ? "OK" : "FAIL", failures );
+		return failures == 0 ? 0 : 1;
 	}
 
 	const std::string movie = argv[ 1 ];
@@ -324,7 +533,8 @@ int main( int argc, char** argv )
 		}
 
 		RunResult run = Run( plugin, target, frames, 0.0, dumpPrefix, dumpEvery );
-		std::printf( "  %d of %d frames non-blank, %d changed\n", run.nonBlank, frames, run.changed );
+		std::printf( "  %d of %d frames non-blank, %d changed, %u render(s)\n", run.nonBlank, frames,
+		             run.changed, plugin.RenderCountForTest() );
 		Check( run.nonBlank > frames / 2, "most frames carry a picture" );
 		Check( run.changed > frames / 4, "the picture changes over time" );
 
@@ -351,6 +561,13 @@ int main( int argc, char** argv )
 		const std::vector< unsigned char > twice = ReadBack( target );
 
 		Check( once == twice, "re-rendering the same host instant does not advance" );
+
+		const unsigned int rendersBefore = plugin.RenderCountForTest();
+		plugin.SetTime( frozen );
+		glBindFramebuffer( GL_FRAMEBUFFER, target.fbo );
+		plugin.ProcessOpenGL( &gl );
+		Check( plugin.RenderCountForTest() == rendersBefore,
+		       "and renders nothing: the last frame is reused" );
 
 		// --- transparency ---------------------------------------------------
 		// Transparent defaults on, and Fit letterboxes a 550x400 stage into a

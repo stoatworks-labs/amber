@@ -198,6 +198,11 @@ def write_all(directory: Path) -> dict[str, Path]:
     shape.write_bytes(build_swf_with_shape())
     written["shape.swf"] = shape
 
+    # Partial alpha, which no other fixture has: what ambergl --alpha measures.
+    half = directory / "half-alpha.swf"
+    half.write_bytes(build_swf_half_alpha())
+    written["half-alpha.swf"] = half
+
     # Demonstration content the project owns outright -- see build_swf_showcase.
     showcase = directory / "showcase.swf"
     showcase.write_bytes(build_swf_showcase())
@@ -232,7 +237,7 @@ class _BitWriter:
 
 
 def _define_shape_rect(shape_id: int, x: int, y: int, w: int, h: int,
-                       colour: tuple[int, int, int]) -> bytes:
+                       colour: tuple[int, ...], tag_code: int = 2) -> bytes:
     """A DefineShape tag holding one solid rectangle, in twips.
 
     Hand-built rather than taken from a real file so the fixture stays
@@ -248,7 +253,9 @@ def _define_shape_rect(shape_id: int, x: int, y: int, w: int, h: int,
     # FillStyleArray: one solid RGB fill. LineStyleArray: none.
     body += bytes([1])          # fill style count
     body += bytes([0x00])       # type 0x00 = solid
-    body += bytes(colour)       # RGB (DefineShape 1/2 use RGB, not RGBA)
+    # DefineShape 1/2 fills are RGB; DefineShape3 (tag 32) fills are RGBA.
+    assert len(colour) == (4 if tag_code == 32 else 3), "fill must match the tag"
+    body += bytes(colour)
     body += bytes([0])          # line style count
 
     writer = _BitWriter()
@@ -299,7 +306,7 @@ def _define_shape_rect(shape_id: int, x: int, y: int, w: int, h: int,
     writer.write(0, 6)
 
     body += writer.align()
-    return _tag(2, bytes(body))  # tag 2 = DefineShape
+    return _tag(tag_code, bytes(body))  # 2 = DefineShape, 32 = DefineShape3
 
 
 def _place_object2(shape_id: int, depth: int) -> bytes:
@@ -351,6 +358,34 @@ def build_swf_with_shape(
 
     file_length = 8 + len(body)
     return b"FWS" + bytes([6]) + struct.pack("<I", file_length) + bytes(body)
+
+
+def build_swf_half_alpha(width: int = 400, height: int = 300) -> bytes:
+    """White at 50% alpha over the left half of the stage, red at 25% over the
+    right, on a blue stage background that wmode=transparent drops.
+
+    Ruffle hands back straight colour, so with Transparent on these must reach
+    Resolume as 255 at alpha 128 and 255 at alpha 64. Premultiplied output reads
+    128 and 64 instead, and Resolume, which reads a source as straight, then
+    applies the alpha a second time. With Transparent off they composite over
+    the blue and the frame is opaque.
+    """
+    t = TWIPS_PER_PIXEL
+    body = bytearray()
+    body += _encode_rect(0, width * t, 0, height * t)
+    body += bytes([0, 12])                      # 12 fps, 8.8 fixed point
+    body += struct.pack("<H", 4)
+    body += _tag(TAG_SET_BACKGROUND_COLOR, bytes((0, 0, 255)))
+    half = (width // 2) * t
+    body += _define_shape_rect(1, 0, 0, half, height * t, (255, 255, 255, 128), tag_code=32)
+    body += _place_object2(1, 1)
+    body += _define_shape_rect(2, half, 0, half, height * t, (255, 0, 0, 64), tag_code=32)
+    body += _place_object2(2, 2)
+    for _ in range(4):
+        body += _tag(TAG_SHOW_FRAME)
+    body += _tag(TAG_END)
+    # DefineShape3 needs SWF 3 or later.
+    return b"FWS" + bytes([8]) + struct.pack("<I", 8 + len(body)) + bytes(body)
 
 
 if __name__ == "__main__":

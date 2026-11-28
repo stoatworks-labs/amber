@@ -49,6 +49,13 @@ bool amber_advance( AmberHandle* handle, double elapsed_seconds );
 /// exactly amber_width * amber_height * 4 bytes.
 bool amber_render( AmberHandle* handle, void* out, size_t len );
 
+/// Whether amber_render would produce a different picture from the last one:
+/// a frame was run, a timer or input moved something, or the window mode, the
+/// viewport or the movie changed, or the last render failed. False on a null
+/// handle. Rendering only when this is true skips the render and the GPU
+/// readback on the host's repeats of one instant and between movie frames.
+bool amber_needs_render( AmberHandle* handle );
+
 /// Reason the last failing call failed. Owned by the handle.
 const char* amber_last_error( AmberHandle* handle );
 

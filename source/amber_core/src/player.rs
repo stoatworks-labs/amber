@@ -59,6 +59,10 @@ pub struct AmberPlayer {
     force_play_always: std::sync::atomic::AtomicBool,
     /// Unpaid frame time, in seconds. See `advance`.
     accumulator: Mutex<f64>,
+    /// Set by anything this wrapper changes that Ruffle's own `needs_render`
+    /// does not see -- the window mode, the viewport, a freshly opened movie,
+    /// a capture that failed -- and cleared by a successful capture.
+    stale: std::sync::atomic::AtomicBool,
 }
 
 /// Read a movie's declared stage size without building a player.
@@ -144,6 +148,7 @@ impl AmberPlayer {
                 // receive is indistinguishable from a broken plugin.
                 force_play_always: std::sync::atomic::AtomicBool::new(true),
                 accumulator: Mutex::new(0.0),
+                stale: std::sync::atomic::AtomicBool::new(true),
             })
         }));
 
@@ -311,11 +316,30 @@ impl AmberPlayer {
     /// arrives with an opaque white or coloured rectangle behind it, covering
     /// every layer underneath.
     pub fn set_transparent(&self, transparent: bool) -> bool {
-        catch_unwind(AssertUnwindSafe(|| {
+        let ok = catch_unwind(AssertUnwindSafe(|| {
             let mut player = self.player.lock().unwrap();
             player.set_window_mode(if transparent { "transparent" } else { "window" });
         }))
-        .is_ok()
+        .is_ok();
+        // The background is decided in render(), so the last capture is wrong now.
+        self.stale.store(true, std::sync::atomic::Ordering::Relaxed);
+        ok
+    }
+
+    /// Whether a render would produce a different picture from the last capture.
+    ///
+    /// Ruffle keeps this flag itself: `run_frame`, input and timers set it, and
+    /// `render` clears it. Between frames the stage is unchanged, so a render
+    /// draws the same picture again and reads it back across the bus for
+    /// nothing. That happens a lot in a host: Resolume renders one instant to
+    /// the preview, the output and a thumbnail, and a 24 fps movie on a 60 Hz
+    /// output has no new frame on more than half the host's frames.
+    pub fn needs_render(&self) -> bool {
+        if self.stale.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.player.lock().unwrap().needs_render()))
+            .unwrap_or(true)
     }
 
     /// Whether to re-assert play before every advance.
@@ -352,21 +376,27 @@ impl AmberPlayer {
             renderer.capture_frame()
         }));
 
-        match captured {
+        let result = match captured {
             Ok(Some(image)) => {
                 let raw = image.as_raw();
                 if raw.len() != expected {
-                    return Err(format!(
+                    Err(format!(
                         "Ruffle returned {} bytes, expected {expected}",
                         raw.len()
-                    ));
+                    ))
+                } else {
+                    out.copy_from_slice(raw);
+                    Ok(())
                 }
-                out.copy_from_slice(raw);
-                Ok(())
             }
             Ok(None) => Err("no frame captured".into()),
             Err(_) => Err("Ruffle panicked while rendering".into()),
-        }
+        };
+        // Ruffle cleared its own flag in render() whether or not the capture
+        // worked, so a failure has to be remembered here or it is never retried.
+        self.stale
+            .store(result.is_err(), std::sync::atomic::Ordering::Relaxed);
+        result
     }
 
     /// Resize the stage. Rebuilding the render target is the caller's business
@@ -387,6 +417,7 @@ impl AmberPlayer {
         if ok {
             self.width = width;
             self.height = height;
+            self.stale.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         ok
     }

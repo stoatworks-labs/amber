@@ -123,12 +123,22 @@ rather than an effect, since it generates a layer instead of processing one.
 | **Run** / **Restart** | transport |
 | **Speed** | playback rate |
 | **Scaling** | Fit / Fill / Stretch |
-| **Smoothing** | filtering on the rasterised frame |
+| **Smoothing** | on: smooth scaling; off: hard pixels |
 | **Transparent** | on by default |
 
 **Transparent is what makes Flash usable as an overlay.** Ruffle implements Flash's own
 `wmode=transparent`, so everything the movie doesn't draw comes through clear and the layers
 underneath show. Turn it off to get the movie's declared stage colour instead.
+
+**Partly transparent content comes through at the strength the movie drew it.** A shape at 50%
+alpha lets exactly half of the layer underneath through, and a soft or scaled edge over
+transparency keeps its own colour rather than going dark. Up to v0.1.3 the alpha was applied
+twice, so a 50% shape came out at a quarter strength and soft edges looked thin and dark. If you
+balanced a composition around that, its partly transparent parts look stronger from v0.1.4.
+
+**A movie costs nothing between its own frames.** Amber only draws the stage again when it has
+changed: a 25 fps movie on a 60 Hz output draws 25 times a second, not 60, and Resolume's
+preview, output and thumbnail share one drawing instead of each paying for their own.
 
 **Only the plugin can do transparency; the converter can't.** The converter drives Ruffle's
 `exporter` binary, which has no background option and always renders opaque. So a `.swf` that
@@ -154,6 +164,9 @@ Live playback is `.swf` only. `.flv` goes through the converter.
 
 **`.swf` files are refused or skipped.** Ruffle's exporter is missing, and `amber doctor` will
 say so. `.flv` doesn't need it.
+
+**A partly transparent movie looks darker and thinner than it should.** That's v0.1.3 or earlier,
+which applied the alpha twice. v0.1.4 fixes it.
 
 **Transparent content came back opaque.** Either it went to DXV with `--flatten`, or it was a
 `.swf` put through the converter, which can't preserve alpha at all. Play it live instead.

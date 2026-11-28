@@ -257,6 +257,48 @@ documented at length in coinop's `Sim.h`.
 `hostTime`'s units are not specified by FFGL and hosts disagree, so the scale is
 inferred once from the first plausible delta — same approach as coinop.
 
+### Straight colour out, filtered premultiplied
+
+**Resolume reads a source's pixels as straight colour** (an effect's are read
+premultiplied; that is a fleet fact, measured on several plugins). Ruffle's
+captured frame is straight too: white at 50% arrives as 254, 128. Up to 0.1.3
+the shader premultiplied on the way out, so Arena applied the alpha twice —
+measured in Arena 7.29 over a black layer, white at 50% read 64 and red at 25%
+read 16. 0.1.4 reads 127 and 64.
+
+Handing the straight texel through is not enough on its own: GL_LINEAR on a
+straight texture blends a visible pixel with its transparent neighbour's colour,
+and Ruffle leaves transparent pixels black, so every scaled edge over
+transparency would get a dark fringe. The shader filters by hand instead — four
+`texelFetch`es, premultiplied, bilinear as GL_LINEAR with CLAMP_TO_EDGE would do
+it — and divides the alpha back out at the end. Smoothing off is a single
+`texelFetch`. The texture's filter parameters are now only read by the 0.1.3
+path that `SetLegacyOutputForTest` keeps for the negative check.
+
+The draw also switches GL_BLEND off for its own quad and puts the host's state
+back: the shader writes final straight colour to every pixel, letterbox
+included, and a host that left SRC_ALPHA blending on would multiply the alpha in
+a second time.
+
+### Render only when the stage changed
+
+A render is the expensive part: Ruffle draws the stage, the frame comes back
+across the bus (`capture_frame` maps a wgpu buffer and waits), and it goes up
+again as a GL texture. Up to 0.1.3 that happened on every `ProcessOpenGL`.
+Two kinds of call cannot have a new picture: the host's repeats of one instant
+(the double-render guard above already stops them advancing), and host frames
+between two movie frames, which `advance` returns from before touching Ruffle.
+
+`amber_needs_render` answers the question. It is Ruffle's own
+`Player::needs_render()` — set by `run_frame`, input and timers, cleared by
+`render` — ORed with a `stale` flag for what Ruffle does not track: the window
+mode (Transparent is applied in `render`), the viewport, a freshly opened movie,
+and a capture that failed (Ruffle clears its flag even when the capture fails,
+so without `stale` a failure would never be retried). The plugin renders when it
+says so, or when the texture has never been filled; otherwise it draws the last
+texture. Measured with `ambergl`: badger.swf (25 fps) renders 50 times in 120
+host frames at 60 Hz, where it rendered 120, and a repeated instant renders 0.
+
 ## Verifying the plugin without Resolume
 
 **Resolume's GUI must not be driven with synthesized input.** Clicks on its
@@ -268,6 +310,11 @@ instead, and they cover different halves:
   4.1 context. Covers the render path, the double-render guard, and **both aspect
   branches** (a sign error in letterbox arithmetic is invisible at one aspect
   ratio only). Cannot see registration.
+- `./build/ambergl --alpha tests/fixtures/half-alpha.swf tests/fixtures/shape.swf`
+  — straight output, soft edges without a fringe, the host's blend state, renders
+  per movie frame, and an opaque frame identical to 0.1.3's. `--alpha-negative`
+  draws the 0.1.3 way and must fail (five checks). `verify.sh` runs both once
+  `build/ambergl` exists.
 - `oxbow probe build/Amber.bundle` — loads the real bundle through a real FFGL
   host and enumerates it. This is what proves `plugMain` is exported and the
   plugin actually registers, which a directly-linked harness cannot.

@@ -126,4 +126,23 @@ echo "== tests =="
 "$PYTHON" -m pytest tests/ -q
 
 echo
+echo "== alpha, in a real GL context =="
+# Needs the CMake build (build/ambergl). The negative run draws the way 0.1.3
+# did and has to fail, or the checks above it prove nothing.
+if [[ -x build/ambergl ]]; then
+	./build/ambergl --alpha tests/fixtures/half-alpha.swf tests/fixtures/shape.swf
+	negative="$( mktemp )"
+	if ./build/ambergl --alpha-negative tests/fixtures/half-alpha.swf tests/fixtures/shape.swf >"$negative" 2>&1; then
+		cat "$negative"
+		rm -f "$negative"
+		echo "   the negative run passed: the alpha checks cannot tell 0.1.3 from now"
+		exit 1
+	fi
+	tail -1 "$negative" | sed 's/^/   negative run, as it must: /'
+	rm -f "$negative"
+else
+	printf '   skipped: build/ambergl not built (cmake --build build)\n'
+fi
+
+echo
 echo "verify.sh: OK"

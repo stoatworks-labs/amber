@@ -332,3 +332,33 @@ then frame-0020.pam (RGBA) alpha-composited over a 48 px grid on #0e1218 with PI
 static diagonal by design — and still writes the frames. The website's caption
 (`shotNote`) had described exactly this picture while the page showed the
 mark-only thumbnail; the render is what closed that gap.
+
+## 2026-11-28: 0.1.4 — straight alpha out, and render only when the stage changed
+
+Part of a fleet pass over the Resolume plugins (performance, missing features,
+Arena-native presets). What it found here:
+
+- **The alpha was applied twice in Resolume.** Arena reads a source's pixels as
+  straight colour; Amber premultiplied on the way out. Measured in Arena 7.29 over
+  an opaque black layer with `tests/fixtures/half-alpha.swf` (white at 50%, red at
+  25%, Transparent on): 0.1.3 read **64** and **16**, 0.1.4 reads **127** and
+  **64**. Ruffle's own captured pixel is 254 at alpha 128, so 127 is the ceiling.
+- **Filtering moved into the shader, on premultiplied texels.** Handing the
+  straight texel through with GL_LINEAR would have fringed every scaled edge over
+  transparency dark, because Ruffle's transparent pixels are black. Measured on
+  shape.swf scaled 400x300 → 1280x720: 1680 soft edge pixels, none darkened; the
+  0.1.3 drawing darkens all 1680.
+- **A render per host frame was the main cost, and most of them were repeats.**
+  `amber_needs_render` (Ruffle's `needs_render` ORed with a wrapper `stale` flag)
+  lets the plugin draw the last texture instead. badger.swf: 50 renders in 120
+  host frames at 60 Hz, was 120. The half-alpha fixture (12 fps): 12 renders in 60
+  host frames. A repeated instant: 0.
+- **No Arena-native presets.** The controls are a file, a transport, Speed,
+  Scaling, Smoothing and Transparent: nothing that makes a look, so a preset menu
+  would hold nothing worth picking.
+
+`ambergl --alpha` / `--alpha-negative` hold all of it; `verify.sh` runs both when
+`build/ambergl` exists. The negative run fails five checks (both straight-colour
+checks, the host-blend check, the scaled check and the fringe check).
+
+The About data was refreshed with `sync-about.py` (the hook and the version).

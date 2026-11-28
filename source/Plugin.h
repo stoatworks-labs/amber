@@ -132,6 +132,13 @@ public:
 	double ClockScaleForTest() const;
 	double HostSecondsForTest() const;
 
+	/// Draw the way 0.1.3 did: hardware filtering, premultiplied output. Only
+	/// `ambergl --alpha-negative` sets it, to prove the alpha checks can fail.
+	void SetLegacyOutputForTest( bool legacy );
+
+	/// How many times the player has actually been rendered and read back.
+	unsigned int RenderCountForTest() const;
+
 private:
 
 	/// Upload `mPixels` into `mTexture`.
@@ -186,6 +193,8 @@ private:
 	// --- GL ------------------------------------------------------------------
 	GLuint mTexture = 0;
 	bool mTextureAllocated = false;
+	bool mLegacyOutput = false;
+	unsigned int mRenderCount = 0;
 
 	ffglex::FFGLShader mShader;
 	ffglex::FFGLScreenQuad mQuad;
