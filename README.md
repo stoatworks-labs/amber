@@ -188,7 +188,7 @@ knowing before you rely on it:
   reason.
 - **Only the Apple Silicon slice has played a movie in a host.** The bundle is
   universal, but the Intel slice hasn't been loaded into a Resolume yet. The
-  Windows DLL loads in Resolume Arena 7.29 on a Windows virtual machine with
+  Windows DLL loads in Resolume Arena 7.27.1 on a Windows virtual machine with
   software rendering (no graphics card), registers, and lists every control
   as declared. Once a movie opens, Arena stops drawing: its REST API still
   answers but thumbnails time out and the process goes idle. v0.1.3 does the
